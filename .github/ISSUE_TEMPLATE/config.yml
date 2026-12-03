@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Agora contribution workflow
+    url: https://github.com/umiturtle/Agora/blob/main/AGENTS.md
+    about: Read the issue-driven development and review requirements before contributing.

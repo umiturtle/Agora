@@ -1,0 +1,146 @@
+name: AI Worker (Claude Code x Arena API)
+
+on:
+  workflow_dispatch:
+    inputs:
+      allowed_dir:
+        description: Repository-relative directory the worker may edit
+        required: true
+        default: docs/tasks
+      task:
+        description: Task instructions (must reference an existing issue)
+        required: true
+      model:
+        description: Arena-compatible model identifier
+        required: false
+        default: claude-coding-router-preview
+      max_turns:
+        description: Maximum worker turns
+        required: false
+        default: "20"
+      max_budget_usd:
+        description: Maximum worker budget in USD
+        required: false
+        default: "3.00"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate worker inputs
+        env:
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+          MAX_TURNS: ${{ inputs.max_turns }}
+          MAX_BUDGET: ${{ inputs.max_budget_usd }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          path = os.environ['ALLOWED_DIR']
+          if not path or path.startswith('/') or path.startswith('.') or '..' in path.split('/') or not re.fullmatch(r'[A-Za-z0-9_./-]+', path):
+              sys.exit('Invalid allowed directory')
+          if not (path in ('src', 'docs/tasks') or path.startswith(('src/', 'docs/tasks/'))):
+              sys.exit('Allowed directory must be src, docs/tasks, or a subdirectory of either')
+          if not os.environ['MAX_TURNS'].isdigit() or not 1 <= int(os.environ['MAX_TURNS']) <= 40:
+              sys.exit('max_turns must be between 1 and 40')
+          if not re.fullmatch(r'(?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?', os.environ['MAX_BUDGET']):
+              sys.exit('Invalid budget format')
+          PY
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code
+      - name: Run worker through Arena-compatible endpoint
+        env:
+          ANTHROPIC_BASE_URL: ${{ vars.ARENA_ANTHROPIC_BASE_URL || 'https://api.arena.ai' }}
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.ARENA_API_KEY }}
+          ANTHROPIC_API_KEY: ""
+          ANTHROPIC_MODEL: ${{ inputs.model }}
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+          TASK_TEXT: ${{ inputs.task }}
+          MAX_TURNS: ${{ inputs.max_turns }}
+          MAX_BUDGET: ${{ inputs.max_budget_usd }}
+        run: |
+          test -n "$ANTHROPIC_AUTH_TOKEN" || { echo 'ARENA_API_KEY is required'; exit 1; }
+          BASE_SHA="$(git rev-parse HEAD)"
+          claude --bare -p "Work on the issue-driven task below. Follow CLAUDE.md and AGENTS.md. Modify only the assigned directory and the task shard under docs/tasks/. Do not commit or push. Run bash scripts/gate.sh. Assigned directory: ${ALLOWED_DIR}. Task: ${TASK_TEXT}" \
+            --append-system-prompt-file docs/ZIG_017_CHEATSHEET.md \
+            --permission-mode dontAsk \
+            --allowedTools "Bash,Read,Edit,Write,Glob,Grep" \
+            --max-turns "$MAX_TURNS" --max-budget-usd "$MAX_BUDGET" \
+            --output-format json > "$RUNNER_TEMP/claude-run.json" < /dev/null
+          [[ "$(git rev-parse HEAD)" == "$BASE_SHA" ]] || { echo 'Worker changed HEAD; commits are forbidden'; exit 1; }
+      - name: Enforce path guard and quality gate
+        env:
+          ALLOWED_DIR: ${{ inputs.allowed_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          allowed = os.environ['ALLOWED_DIR'].rstrip('/')
+          raw = subprocess.check_output(['git', 'status', '--porcelain=v1', '-uall', '-z'])
+          fields = raw.split(b'\0')
+          changed = []
+          i = 0
+          while i < len(fields):
+              record = fields[i]
+              i += 1
+              if not record:
+                  continue
+              if len(record) < 4 or record[2:3] != b' ':
+                  sys.exit('Unable to parse git status entry')
+              status, path = record[:2], os.fsdecode(record[3:])
+              paths = [path]
+              if b'R' in status or b'C' in status:
+                  if i >= len(fields) or not fields[i]:
+                      sys.exit('Missing source path for git rename/copy entry')
+                  paths.append(os.fsdecode(fields[i]))
+                  i += 1
+              changed.extend(paths)
+
+          if not changed:
+              sys.exit('No worker changes found')
+          for path in changed:
+              if path == 'claude-run.json':
+                  continue
+              in_allowed = path == allowed or path.startswith(allowed + '/')
+              in_task_shards = path == 'docs/tasks' or path.startswith('docs/tasks/')
+              if not (in_allowed or in_task_shards):
+                  sys.exit(f'Path guard violation: {path!r}')
+          PY
+          bash scripts/gate.sh
+      - name: Create PR targeting develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASK_TEXT: ${{ inputs.task }}
+          MODEL: ${{ inputs.model }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f claude-run.json
+          branch="ai/worker-${GITHUB_RUN_ID}"
+          git config user.name "Agora Claude Worker"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -A
+          git commit -m "feat: implement issue-driven worker task"
+          git push -u origin "$branch"
+          title="AI worker: $(python3 -c 'import re,sys; print(re.sub(r"\s+", " ", sys.argv[1]).strip()[:72])' "$TASK_TEXT")"
+          gh pr create --base develop --head "$branch" --title "$title" --body-file - <<EOF
+          Generated through the Arena-compatible worker endpoint using model \`${MODEL}\`.
+
+          Please link the relevant issue and assign an independent reviewer.
+          EOF

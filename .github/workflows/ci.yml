@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "feature/**", "release/**", "hotfix/**", "ai/**", "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+jobs:
+  linux:
+    name: Linux (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install SPIR-V validator
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends spirv-tools
+      - name: Run Linux gate and build matrix
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          : > ci-output.log
+          { bash scripts/gate.sh && python3 scripts/arena_dispatch.py --dry-run && \
+            ./zigw build test --summary all && \
+            ./zigw build test -Doptimize=ReleaseFast --summary all && \
+            ./zigw build test -Doptimize=ReleaseSmall --summary all; } 2>&1 | tee ci-output.log
+      - name: Publish Check Run summary
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
+            await publishCheckRunSummary({ github, context, core, title: 'Linux CI output', jobName: 'Linux (Ubuntu 24.04)', logFiles: ['ci-output.log'] });
+
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Format and test
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x ./zigw
+          : > ci-output.log
+          { ./zigw fmt --check src/ build.zig build.zig.zon && \
+            ./zigw build test --summary all && \
+            ./zigw build test -Doptimize=ReleaseFast --summary all && \
+            ./zigw build test -Doptimize=ReleaseSmall --summary all; } 2>&1 | tee ci-output.log
+      - name: Publish Check Run summary
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
+            await publishCheckRunSummary({ github, context, core, title: 'macOS CI output', jobName: 'macOS (arm64)', logFiles: ['ci-output.log'] });
+
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Lint, format, and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Remove-Item ci-output.log -ErrorAction SilentlyContinue
+          python scripts/lint_zig017.py src build.zig 2>&1 | Tee-Object -FilePath ci-output.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_boundaries.py src 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-docs.py 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig fmt --check src/ build.zig build.zig.zon 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build test --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build test -Doptimize=ReleaseFast --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build test -Doptimize=ReleaseSmall --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish Check Run summary
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
+            await publishCheckRunSummary({ github, context, core, title: 'Windows CI output', jobName: 'Windows (x86_64)', logFiles: ['ci-output.log'] });
