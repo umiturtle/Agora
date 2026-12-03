@@ -1,10 +1,30 @@
 #!/usr/bin/env python3
 """Agora: Zig 0.17.1 banned syntax + 800-line limit + module boundary lint (runs in ~0.1s)."""
+import json
 import pathlib
 import re
 import sys
 
-MAX_LINES = 800
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG = {"max_lines": 800, "dag": {"core": ["std", "builtin"]}, "root_imports": ["std", "builtin", "agora_core"]}
+
+
+def load_config():
+    path = ROOT / "scripts" / "boundaries.json"
+    if not path.exists():
+        return DEFAULT_CONFIG
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        result = dict(DEFAULT_CONFIG)
+        result.update(data)
+        return result
+    except (OSError, json.JSONDecodeError, TypeError) as exc:
+        print(f"lint_zig017: invalid boundaries.json: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+CONFIG = load_config()
+MAX_LINES = int(CONFIG.get("max_lines", 800))
 ZIG017_RULES = [
     (r"@cImport\b", "@cImport is removed; use minimal extern \"c\" declarations"),
     (r"\baddTranslateC\b", "b.addTranslateC is banned (+50s cold penalty); use extern \"c\""),
@@ -27,10 +47,8 @@ ZIG017_RULES = [
     (r"@typeInfo\([^)]*\)\.@\"struct\"\.fields\b", "use SoA .field_names / .field_types / .field_attrs"),
 ]
 # Agora module DAG. `core` is the pure generic UI core: std/builtin only.
-ALLOWED_IMPORTS = {
-    "core": {"std", "builtin"},
-}
-ROOT_ALLOWED = {"std", "builtin", "agora_core"}
+ALLOWED_IMPORTS = {name: set(deps) for name, deps in CONFIG.get("dag", DEFAULT_CONFIG["dag"]).items()}
+ROOT_ALLOWED = set(CONFIG.get("root_imports", DEFAULT_CONFIG["root_imports"]))
 IMPORT_RE = re.compile(r'@import\("([^"]+)"\)')
 
 

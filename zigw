@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# zigw — Zig 0.17.1 bootstrapper for Agora (PATH 0.17.* > /tmp/zui-toolchains > PyPI wheel).
-#   ./zigw quick-test   # zig build test (Debug)
+# zigw — resolves Zig 0.17.1 (PATH > existing container cache > configurable cache > PyPI wheel).
+#   ./zigw quick-test   # direct zig test (Debug)
 #   ./zigw full-test    # zig build test in Debug, ReleaseFast, ReleaseSmall
 #   ./zigw zig-path     # print resolved zig binary
 #   ./zigw <args...>    # passthrough to zig
 
 ZIG_VERSION="${ZIG_VERSION:-0.17.1}"
-FALLBACK_DIR="/tmp/zui-toolchains/zig-${ZIG_VERSION}"
+LEGACY_FALLBACK_DIR="/tmp/zui-toolchains/zig-${ZIG_VERSION}"
+FALLBACK_DIR="${ZIG_TOOLCHAIN_DIR:-/tmp/umiturtle-zig}/zig-${ZIG_VERSION}"
 
 find_zig() {
   if command -v zig >/dev/null 2>&1; then
@@ -17,6 +18,10 @@ find_zig() {
       command -v zig
       return 0
     fi
+  fi
+  if [[ -x "${LEGACY_FALLBACK_DIR}/ziglang/zig" ]]; then
+    echo "${LEGACY_FALLBACK_DIR}/ziglang/zig"
+    return 0
   fi
   if [[ -x "${FALLBACK_DIR}/ziglang/zig" ]]; then
     echo "${FALLBACK_DIR}/ziglang/zig"
