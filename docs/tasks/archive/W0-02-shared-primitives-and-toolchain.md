@@ -1,7 +1,7 @@
 # Task W0-02: Shared primitives and unified toolchain
 
 - **Issue**: #4
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/shared-primitives-and-toolchain
 - **Scope**: src/core/, src/root.zig, scripts/, zigw, .github/, docs/, build.zig.zon
 - **Author**: Claude Code (ArenaAPI)
