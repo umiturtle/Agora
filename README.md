@@ -26,9 +26,12 @@ exe.root_module.addImport("agora", agora.module("agora"));
 ```bash
 ./zigw quick-test          # bootstrap Zig 0.17.1 if needed, then direct `zig test` (no build runner)
 ./zigw full-test           # Debug + ReleaseFast + ReleaseSmall
+./zigw build bench -Doptimize=ReleaseFast  # simulate 1,000 frames at 120Hz without heap allocation
 bash scripts/gate.sh       # full quality gate (must print ALL GATES PASSED)
 bash scripts/status.sh     # jj/git status + active task radar
 ```
+
+The Linux CI benchmark reports the simulated quad rate and a checksum of the sorted draw records. It fails on allocation attempts after warm-up; measured timing is informational only.
 
 ## Issue-driven workflow and independent review
 

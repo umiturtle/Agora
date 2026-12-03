@@ -114,7 +114,7 @@ pub fn Handle(comptime Tag: @TypeOf(.enum_literal)) type {
 /// Contiguous, allocation-minimal generational slot map storing values of type `T`.
 ///
 /// Follows the unmanaged Zig container convention (`var pool: HandlePool(File, .file) = .empty;`).
-/// Lookups (`get`, `getPtr`, `contains`) and `release` perform zero heap allocations in O(1) time.
+/// Lookups (`get`, `getPtr`, `contains`), `release`, and `tryAcquire` take O(1) time and never allocate.
 pub fn HandlePool(comptime T: type, comptime Tag: @TypeOf(.enum_literal)) type {
     return struct {
         const Self = @This();
@@ -160,6 +160,15 @@ pub fn HandlePool(comptime T: type, comptime Tag: @TypeOf(.enum_literal)) type {
 
         /// Inserts `value` into the pool and returns a unique generational `Handle(Tag)`.
         pub fn acquire(self: *Self, allocator: Allocator, value: T) (Allocator.Error || HandleError)!HandleType {
+            if (self.tryAcquire(value)) |handle| return handle;
+            if (self.slots.items.len >= MAX_SLOTS) return error.PoolCapacityExceeded;
+            try self.slots.ensureUnusedCapacity(allocator, 1);
+            return self.tryAcquire(value).?;
+        }
+
+        /// Inserts into a recycled slot or unused reserved capacity without allocating.
+        /// Returns `null` without modifying the pool when neither is available.
+        pub fn tryAcquire(self: *Self, value: T) ?HandleType {
             if (self.free_head != FREE_LIST_END) {
                 const idx = self.free_head;
                 const slot = &self.slots.items[idx];
@@ -171,9 +180,9 @@ pub fn HandlePool(comptime T: type, comptime Tag: @TypeOf(.enum_literal)) type {
                 return .{ .index = idx, .generation = slot.generation };
             }
 
-            if (self.slots.items.len >= MAX_SLOTS) return error.PoolCapacityExceeded;
+            if (self.slots.items.len == self.slots.capacity or self.slots.items.len >= MAX_SLOTS) return null;
             const idx: u24 = @intCast(self.slots.items.len);
-            try self.slots.append(allocator, .{
+            self.slots.appendAssumeCapacity(.{
                 .generation = 1,
                 .occupied = true,
                 .payload = .{ .value = value },
@@ -443,4 +452,80 @@ test "HandlePool: pre-warmed steady state performs no allocations" {
     try std.testing.expectEqual(@as(u32, 99), pool.get(reused).?.*);
     try std.testing.expectEqual(@as(u32, 99), pool.getPtr(reused).?.*);
     try std.testing.expectEqual(before, guard.alloc_count);
+}
+
+test "HandlePool reuses the same slot across max generation on release and clear" {
+    const alloc = std.testing.allocator;
+    const Pool = HandlePool(u32, .generation_boundary);
+    const max_generation = std.math.maxInt(u29);
+    const Reset = enum { release, clear };
+    for ([_]Reset{ .release, .clear }) |reset| {
+        var pool: Pool = .empty;
+        defer pool.deinit(alloc);
+
+        var penultimate = try pool.acquire(alloc, 10);
+        // Seed a live slot just before wrap instead of cycling it 2^29 times.
+        penultimate.generation = max_generation - 1;
+        pool.slots.items[penultimate.index].generation = penultimate.generation;
+        try std.testing.expectEqual(@as(u32, 10), try pool.release(penultimate));
+        const last = pool.tryAcquire(20) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(penultimate.index, last.index);
+        try std.testing.expectEqual(@as(u29, max_generation), last.generation);
+        try std.testing.expectError(error.StaleHandle, pool.release(penultimate));
+
+        switch (reset) {
+            .release => try std.testing.expectEqual(@as(u32, 20), try pool.release(last)),
+            .clear => pool.clearRetainingCapacity(),
+        }
+        try std.testing.expectEqual(@as(u32, 0), pool.count());
+        const wrapped = pool.tryAcquire(30) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(last.index, wrapped.index);
+        try std.testing.expectEqual(@as(u29, 1), wrapped.generation);
+        try std.testing.expect(wrapped.isValid());
+        for ([_]Pool.HandleType{ penultimate, last }) |stale| {
+            try std.testing.expect(!pool.contains(stale));
+            try std.testing.expectError(error.StaleHandle, pool.release(stale));
+        }
+        try std.testing.expectError(error.InvalidHandle, pool.release(.invalid));
+        try std.testing.expectEqual(@as(u32, 1), pool.count());
+        try std.testing.expectEqual(@as(u32, 30), try pool.release(wrapped));
+        const next = pool.tryAcquire(40) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(wrapped.index, next.index);
+        try std.testing.expectEqual(@as(u29, 2), next.generation);
+        try std.testing.expectError(error.StaleHandle, pool.release(wrapped));
+    }
+}
+
+test "HandlePool.tryAcquire respects reserved capacity and can reuse a slot when full" {
+    const harness = @import("test_harness.zig");
+    var guard: harness.ZeroAllocGuard = .init(std.testing.allocator);
+    const alloc = guard.allocator();
+    var pool: HandlePool(u32, .capacity_boundary) = .empty;
+    defer pool.deinit(alloc);
+
+    try std.testing.expect(pool.tryAcquire(42) == null);
+    try std.testing.expectEqual(@as(u32, 0), pool.count());
+    try pool.ensureTotalCapacity(alloc, 4);
+    // ArrayList may reserve more than the minimum requested.
+    const capacity = pool.slots.capacity;
+    const baseline = guard.alloc_count;
+    guard.deny_alloc = true;
+
+    const first = pool.tryAcquire(42) orelse return error.TestUnexpectedResult;
+    for (1..capacity) |i| {
+        const handle = pool.tryAcquire(@intCast(i)) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(@as(u24, @intCast(i)), handle.index);
+    }
+    try std.testing.expect(pool.tryAcquire(99) == null);
+    try std.testing.expectEqual(@as(u32, @intCast(capacity)), pool.count());
+    try std.testing.expectEqual(@as(u32, 42), try pool.release(first));
+
+    const reused = pool.tryAcquire(99) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(first.index, reused.index);
+    try std.testing.expectEqual(first.generation + 1, reused.generation);
+    try std.testing.expectError(error.StaleHandle, pool.release(first));
+    try std.testing.expectEqual(@as(u32, 99), pool.get(reused).?.*);
+    try std.testing.expect(pool.tryAcquire(100) == null);
+    try std.testing.expectEqual(@as(u32, @intCast(capacity)), pool.count());
+    try std.testing.expectEqual(baseline, guard.alloc_count);
 }

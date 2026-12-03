@@ -266,3 +266,84 @@ test "RingQueue: pre-warmed steady state push and drain perform no allocations" 
     }
     try std.testing.expectEqual(before, guard.alloc_count);
 }
+
+test "RingQueue drains no items into an empty buffer or from an empty queue" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var queue: RingQueue(u32) = .empty;
+    defer queue.deinit(alloc);
+    var out = [_]u32{ 11, 22, 33 };
+
+    try std.testing.expectEqual(@as(usize, 0), queue.drain(io, &out));
+    try std.testing.expectEqual([3]u32{ 11, 22, 33 }, out);
+    _ = try queue.push(alloc, io, 42);
+    try std.testing.expectEqual(@as(usize, 0), queue.drain(io, out[0..0]));
+    try std.testing.expectEqual(@as(usize, 1), queue.drain(io, &out));
+    try std.testing.expectEqual([3]u32{ 42, 22, 33 }, out);
+    try std.testing.expectEqual(@as(usize, 0), queue.drain(io, &out));
+    try std.testing.expectEqual([3]u32{ 42, 22, 33 }, out);
+}
+
+test "RingQueue rejects pushes after close but preserves pending FIFO items" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var queue: RingQueue(u32) = .empty;
+    defer queue.deinit(alloc);
+    for ([_]u32{ 42, 17 }) |value| _ = try queue.push(alloc, io, value);
+    queue.close(io);
+    try std.testing.expectError(error.Closed, queue.push(.failing, io, 99));
+
+    var out: [2]u32 = undefined;
+    try std.testing.expectEqual(out.len, queue.drain(io, &out));
+    try std.testing.expectEqual([2]u32{ 42, 17 }, out);
+    try std.testing.expectError(error.Closed, queue.push(.failing, io, 100));
+    try std.testing.expectEqual(@as(?u32, null), try queue.waitPop(io));
+}
+
+test "RingQueue preserves every producer's FIFO order under contention" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const producer_count = 8;
+    const items_per_producer = 2_048;
+    const Message = struct { producer: usize, seq: usize };
+    const Shared = struct {
+        queue: RingQueue(Message) = .empty,
+        ready: Io.Semaphore = .{},
+        start: Io.Event = .unset,
+        remaining: std.atomic.Value(usize) = .init(producer_count),
+        push_errors: [producer_count]?QueueError = @splat(null),
+
+        fn produce(self: *@This(), task_io: Io, producer: usize) Io.Cancelable!void {
+            // The last producer wakes the consumer even if a push failed.
+            defer if (self.remaining.fetchSub(1, .acq_rel) == 1) self.queue.close(task_io);
+            self.ready.post(task_io);
+            try self.start.wait(task_io);
+            for (0..items_per_producer) |seq| {
+                _ = self.queue.push(.failing, task_io, .{ .producer = producer, .seq = seq }) catch |err| {
+                    self.push_errors[producer] = err;
+                    return;
+                };
+            }
+        }
+    };
+
+    var shared: Shared = .{};
+    defer shared.queue.deinit(alloc);
+    try shared.queue.ensureTotalCapacity(io, alloc, producer_count * items_per_producer);
+    var producers: Io.Group = .init;
+    defer producers.cancel(io);
+    for (0..producer_count) |id| try producers.concurrent(io, Shared.produce, .{ &shared, io, id });
+    for (0..producer_count) |_| try shared.ready.wait(io);
+    shared.start.set(io);
+
+    // Cross-producer interleaving is unspecified; each producer's sequence must be exact.
+    var next: [producer_count]usize = @splat(0);
+    while (try shared.queue.waitPop(io)) |item| {
+        try std.testing.expect(item.producer < producer_count);
+        try std.testing.expectEqual(next[item.producer], item.seq);
+        next[item.producer] += 1;
+    }
+    try producers.await(io);
+    for (shared.push_errors) |failure| if (failure) |err| return err;
+    try std.testing.expectEqual(@as([producer_count]usize, @splat(items_per_producer)), next);
+}
