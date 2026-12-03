@@ -33,4 +33,19 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(core_tests).step);
     const agora_tests = b.addTest(.{ .root_module = agora_mod });
     test_step.dependOn(&b.addRunArtifact(agora_tests).step);
+
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/bench_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .link_libc = false,
+        .imports = &.{
+            .{ .name = "agora_core", .module = core_mod },
+        },
+    });
+    if (optimize == .small) bench_mod.unwind_tables = .none;
+    const bench_exe = b.addExecutable(.{ .name = "agora-bench", .root_module = bench_mod });
+    const bench_step = b.step("bench", "Run 120Hz zero-alloc steady-state benchmark");
+    bench_step.dependOn(&b.addRunArtifact(bench_exe).step);
 }

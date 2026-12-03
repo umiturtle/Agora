@@ -233,3 +233,101 @@ test "AlphaDrawKey sorting yields painter order" {
     try testing.expectEqual(@as(u64, 1) << 56, (AlphaDrawKey{ .pipeline = 0, .seq = 0, .layer = 1 }).sortValue());
     try testing.expectEqual(@as(u64, 1) << 24, (AlphaDrawKey{ .pipeline = 0, .seq = 1, .layer = 0 }).sortValue());
 }
+
+test "QuadFlags round-trip every kind and flag combination at padding boundaries" {
+    const kinds = [_]QuadKind{ .solid_sdf, .glyph_alpha, .rgba_image, .custom_a, .custom_b };
+    const paddings = [_]u25{ 0, 1, 1 << 24, std.math.maxInt(u25) };
+    for (kinds, 0..) |kind, ordinal| {
+        for (0..8) |bits| {
+            for (paddings) |pad| {
+                const flags: QuadFlags = .{
+                    .kind = kind,
+                    .has_border = bits & 1 != 0,
+                    .has_shadow = bits & 2 != 0,
+                    .is_opaque = bits & 4 != 0,
+                    ._pad = pad,
+                };
+                const expected: u32 = @as(u32, @intCast(ordinal | (bits << 4))) | (@as(u32, pad) << 7);
+                try testing.expectEqual(expected, flags.raw());
+                try testing.expectEqual(flags, @as(QuadFlags, @fromBackingInt(expected)));
+            }
+        }
+    }
+}
+
+test "AlphaDrawKey stable sort matches painter order across 256 seeded keys with ties" {
+    const Entry = struct {
+        key: AlphaDrawKey,
+        input_index: usize,
+
+        fn lessPacked(_: void, lhs: @This(), rhs: @This()) bool {
+            return lhs.key.sortValue() < rhs.key.sortValue();
+        }
+
+        fn lessReference(_: void, lhs: @This(), rhs: @This()) bool {
+            const a = lhs.key;
+            const b = rhs.key;
+            if (a.layer != b.layer) return a.layer < b.layer;
+            if (a.seq != b.seq) return a.seq < b.seq;
+            if (a.pipeline != b.pipeline) return a.pipeline < b.pipeline;
+            // The original position is the tie-break only in the reference order.
+            return lhs.input_index < rhs.input_index;
+        }
+    };
+
+    // Only 64 distinct tuples are possible, so equal keys are guaranteed.
+    const layers = [_]u8{ 0, 1, 127, 255 };
+    const seqs = [_]u32{ 0, 1, 1 << 31, std.math.maxInt(u32) };
+    const pipelines = [_]u4{ 0, 1, 8, 15 };
+    var prng = std.Random.DefaultPrng.init(0x57415545);
+    const random = prng.random();
+    var entries: [256]Entry = undefined;
+    for (&entries, 0..) |*entry, i| {
+        entry.* = .{
+            .key = .{
+                .layer = layers[random.int(u2)],
+                .seq = seqs[random.int(u2)],
+                .pipeline = pipelines[random.int(u2)],
+            },
+            .input_index = i,
+        };
+    }
+
+    var expected = entries;
+    std.mem.sortUnstable(Entry, &expected, {}, Entry.lessReference);
+    std.mem.sort(Entry, &entries, {}, Entry.lessPacked);
+    try testing.expectEqualSlices(Entry, &expected, &entries);
+}
+
+test "QuadInstance serializes to the frozen byte layout and round-trips" {
+    const quad: QuadInstance = .{
+        .rect = .{ -1.5, -0.0, 3.25, 4.5 },
+        .uv_or_aux = .{ 0.125, 0.25, 0.5, 1.0 },
+        .color_tl = 0x4433_2211,
+        .color_br = 0x8877_6655,
+        .radii_packed = 0xbbaa_9988,
+        .border_shadow = 0xddcc_bbaa,
+        .clip_id = 0xfedc,
+        .mask_id = 0x1234,
+        .flags = (QuadFlags{ .kind = .custom_b, .has_border = true, .has_shadow = true, .is_opaque = true }).raw(),
+    };
+
+    // Independent native-endian fixture, including IEEE 754 encodings and default pad bytes.
+    const endian = std.lang.Endian.native;
+    var expected: [64]u8 = @splat(0);
+    const words = [_]u32{
+        0xbfc0_0000, 0x8000_0000, 0x4050_0000, 0x4090_0000,
+        0x3e00_0000, 0x3e80_0000, 0x3f00_0000, 0x3f80_0000,
+        0x4433_2211, 0x8877_6655, 0xbbaa_9988, 0xddcc_bbaa,
+    };
+    for (words, 0..) |word, i| std.mem.writeInt(u32, expected[i * 4 ..][0..4], word, endian);
+    std.mem.writeInt(u16, expected[48..50], 0xfedc, endian);
+    std.mem.writeInt(u16, expected[50..52], 0x1234, endian);
+    std.mem.writeInt(u32, expected[52..56], 0x74, endian);
+
+    const serialized = std.mem.asBytes(&quad).*;
+    try testing.expectEqualSlices(u8, &expected, &serialized);
+    const restored = std.mem.bytesToValue(QuadInstance, &serialized);
+    try testing.expectEqual(quad, restored);
+    try testing.expectEqualSlices(u8, &serialized, std.mem.asBytes(&restored));
+}
