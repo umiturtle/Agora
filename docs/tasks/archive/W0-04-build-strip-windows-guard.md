@@ -1,7 +1,7 @@
 # Task W0-04: Downstream build.zig safety for wasm32 and Windows
 
 - **Issue**: #12
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/build-strip-windows-guard
 - **Scope**: `build.zig` module options for the core, facade, and benchmark
 - **Author**: Claude Code (ArenaAPI)
