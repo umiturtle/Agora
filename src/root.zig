@@ -3,12 +3,12 @@ const std = @import("std");
 
 pub const core = @import("agora_core");
 
-pub const version = std.SemanticVersion{ .major = 0, .minor = 2, .patch = 0 };
+pub const version = std.SemanticVersion{ .major = 0, .minor = 2, .patch = 1 };
 
-test "version is 0.2.0" {
+test "version is 0.2.1" {
     try std.testing.expectEqual(@as(usize, 0), version.major);
     try std.testing.expectEqual(@as(usize, 2), version.minor);
-    try std.testing.expectEqual(@as(usize, 0), version.patch);
+    try std.testing.expectEqual(@as(usize, 1), version.patch);
 }
 
 test "integration: build a quad instance through the facade" {
