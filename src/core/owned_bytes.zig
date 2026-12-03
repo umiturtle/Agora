@@ -215,3 +215,74 @@ test "OwnedBytes: static and move operations remain allocation-free" {
     OwnedBytes.destroyFromC(parts.token);
     try std.testing.expectEqual(before, guard.alloc_count);
 }
+
+const ReleaseProbe = struct {
+    calls: usize = 0,
+    bytes_seen: []const u8 = "",
+    meta_seen: ?*const anyopaque = null,
+
+    fn record(bytes: []const u8, ctx: ?*anyopaque, meta: ?*const anyopaque) void {
+        const self: *@This() = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        self.bytes_seen = bytes;
+        self.meta_seen = meta;
+    }
+};
+
+test "OwnedBytes calls a custom destructor exactly once with or without move" {
+    var direct: ReleaseProbe = .{};
+    var owned = OwnedBytes.initCustom("direct", &direct, null, ReleaseProbe.record);
+    owned.deinit();
+    owned.deinit();
+    try std.testing.expectEqual(@as(usize, 1), direct.calls);
+    try std.testing.expectEqualStrings("direct", direct.bytes_seen);
+
+    const metadata: u8 = 0x42;
+    var transferred: ReleaseProbe = .{};
+    var original = OwnedBytes.initCustom("moved", &transferred, &metadata, ReleaseProbe.record);
+    var moved = original.move();
+    defer moved.deinit();
+    original.deinit();
+    original.deinit();
+    try std.testing.expectEqual(@as(usize, 0), transferred.calls);
+    try std.testing.expectEqualStrings("moved", moved.slice());
+
+    moved.deinit();
+    moved.deinit();
+    try std.testing.expectEqual(@as(usize, 1), transferred.calls);
+    try std.testing.expectEqualStrings("moved", transferred.bytes_seen);
+    try std.testing.expectEqual(@as(?*const anyopaque, &metadata), transferred.meta_seen);
+}
+
+test "OwnedBytes C parts transfer custom ownership without copying the payload" {
+    const payload: []const u8 = "foreign\x00buffer";
+    const metadata: u8 = 0x73;
+    var probe: ReleaseProbe = .{};
+    var owner = OwnedBytes.initCustom(payload, &probe, &metadata, ReleaseProbe.record);
+    defer owner.deinit();
+
+    // A failed box allocation must leave the Zig owner intact.
+    try std.testing.expectError(error.OutOfMemory, owner.intoCParts(.failing));
+    try std.testing.expectEqualStrings(payload, owner.slice());
+    try std.testing.expectEqual(@as(usize, 0), probe.calls);
+
+    const destroy: *const fn (?*anyopaque) callconv(.c) void = OwnedBytes.destroyFromC;
+    {
+        const parts = try owner.intoCParts(std.testing.allocator);
+        defer destroy(parts.token);
+        try std.testing.expect(parts.token != null);
+        try std.testing.expectEqual(@as(?[*]const u8, payload.ptr), parts.ptr);
+        try std.testing.expectEqual(payload.len, parts.len);
+        try std.testing.expectEqualStrings(payload, parts.ptr.?[0..parts.len]);
+        try std.testing.expectEqual(@as(usize, 0), owner.len());
+        owner.deinit();
+        try std.testing.expectEqual(@as(usize, 0), probe.calls);
+    }
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    try std.testing.expectEqualStrings(payload, probe.bytes_seen);
+    try std.testing.expectEqual(@as(?*const anyopaque, &metadata), probe.meta_seen);
+
+    const empty_parts = try owner.intoCParts(.failing);
+    try std.testing.expectEqual(OwnedBytes.CParts{ .ptr = null, .len = 0, .token = null }, empty_parts);
+    destroy(empty_parts.token);
+}

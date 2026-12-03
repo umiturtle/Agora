@@ -198,6 +198,22 @@ pub const PhysicalRect = struct {
     /// Extent in device pixels.
     size: PhysicalSize,
 
+    /// Clips each axis to the zero-based viewport of the given size.
+    /// Nonpositive extents are empty on that axis; negative viewport dimensions count as zero.
+    pub fn clampTo(self: PhysicalRect, bounds: PhysicalSize) PhysicalRect {
+        const x = clampAxis(self.origin.x.v, self.size.width.v, bounds.width.v);
+        const y = clampAxis(self.origin.y.v, self.size.height.v, bounds.height.v);
+        return .{ .origin = .xy(x.start, y.start), .size = .wh(x.extent, y.extent) };
+    }
+
+    fn clampAxis(origin: i32, extent: i32, bound: i32) struct { start: i32, extent: i32 } {
+        const limit = @max(bound, 0);
+        const start = std.math.clamp(origin, 0, limit);
+        // Widen before adding: the far edge may exceed i32 even though both inputs fit.
+        const end: i32 = @intCast(std.math.clamp(@as(i64, origin) + @max(extent, 0), 0, limit));
+        return .{ .start = start, .extent = end - start };
+    }
+
     /// Converts the corner and the extent back to logical DPI-independent pixels.
     pub fn toLogical(self: PhysicalRect, scale: ScaleFactor) LogicalRect {
         return .{
@@ -344,4 +360,67 @@ test "Geometry: HiDPI scaling, macOS Y-axis flip involution, and color conversio
     try std.testing.expectEqual(@as(u32, 0x0000_0000), Color.transparent.toPremultipliedRgbaU32());
     try std.testing.expectEqual(@as(u32, 0xffff_ffff), Color.white.toPremultipliedRgbaU32());
     try std.testing.expectEqual(try Color.parseCssHex("#123"), try Color.parseHex("#123"));
+}
+
+test "LogicalRect rounds fractional HiDPI factors with signed coordinates" {
+    const rect = LogicalRect.xywh(-2.0, 1.0, 3.0, 2.5);
+    const cases = [_]struct { scale: f64, pixels: [4]i32 }{
+        .{ .scale = 1.25, .pixels = .{ -3, 1, 4, 3 } },
+        .{ .scale = 1.5, .pixels = .{ -3, 2, 5, 4 } },
+        .{ .scale = 2.0, .pixels = .{ -4, 2, 6, 5 } },
+        .{ .scale = 3.0, .pixels = .{ -6, 3, 9, 8 } },
+    };
+    for (cases) |case| {
+        const scale = try ScaleFactor.init(case.scale);
+        const actual = rect.toPhysical(scale);
+        const px = case.pixels;
+        try std.testing.expectEqual(PhysicalRect{ .origin = .xy(px[0], px[1]), .size = .wh(px[2], px[3]) }, actual);
+        try std.testing.expectEqual(actual, actual.toLogical(scale).toPhysical(scale));
+    }
+}
+
+test "PhysicalRect clamps zero, negative, and overflowing edges to the viewport" {
+    const cases = [_]struct { rect: [4]i32, bounds: [2]i32 = .{ 20, 15 }, clipped: [4]i32 }{
+        .{ .rect = .{ -5, -3, 12, 10 }, .clipped = .{ 0, 0, 7, 7 } },
+        .{ .rect = .{ -5, -3, 5, 2 }, .clipped = .{ 0, 0, 0, 0 } },
+        .{ .rect = .{ 17, 14, -9, 0 }, .clipped = .{ 17, 14, 0, 0 } },
+        .{ .rect = .{ 16, 13, 8, 4 }, .clipped = .{ 16, 13, 4, 2 } },
+        .{ .rect = .{ 27, 22, 5, 9 }, .clipped = .{ 20, 15, 0, 0 } },
+        .{ .rect = .{ 10, -5, 20, 10 }, .bounds = .{ 0, -1 }, .clipped = .{ 0, 0, 0, 0 } },
+        .{ .rect = .{ 10, 10, std.math.maxInt(i32), std.math.maxInt(i32) }, .clipped = .{ 10, 10, 10, 5 } },
+    };
+    for (cases) |case| {
+        const r = case.rect;
+        const bounds = PhysicalSize.wh(case.bounds[0], case.bounds[1]);
+        const rect: PhysicalRect = .{ .origin = .xy(r[0], r[1]), .size = .wh(r[2], r[3]) };
+        const clipped = rect.clampTo(bounds);
+        const want = case.clipped;
+        try std.testing.expectEqual(PhysicalRect{ .origin = .xy(want[0], want[1]), .size = .wh(want[2], want[3]) }, clipped);
+        try std.testing.expectEqual(clipped, clipped.clampTo(bounds));
+    }
+}
+
+test "Color.parseHex rejects invalid lengths, prefixes, and digits" {
+    const invalid = [_][]const u8{
+        "",     "#",      "#1",   "12",    "#12345", "1234567",  "#123456789",
+        "##12", "0x1234", "#12g", "#123g", "11223z", "1122334Z", "#12\x00",
+        "123 ", " 12345",
+    };
+    for (invalid) |input| try std.testing.expectError(error.InvalidCssColor, Color.parseHex(input));
+}
+
+test "Color RGBA8 packing rounds every channel at edge alpha values" {
+    for ([_]u8{ 0, 127, 128, 255 }) |alpha| {
+        const coverage = @as(f64, @floatFromInt(alpha)) / 255.0;
+        for (0..256) |value| {
+            const r: u8 = @intCast(value);
+            const color = Color.rgba(r, 255 - r, r ^ 0x55, alpha);
+            var expected = [4]u8{ 0, 0, 0, alpha };
+            // Independent nearest-integer reference; packing must keep RGBA in little-endian byte order.
+            for ([_]u8{ color.r, color.g, color.b }, expected[0..3]) |channel, *out| {
+                out.* = @intFromFloat(@round(@as(f64, @floatFromInt(channel)) * coverage));
+            }
+            try std.testing.expectEqual(std.mem.readInt(u32, &expected, .little), color.toPremultipliedRgbaU32());
+        }
+    }
 }
