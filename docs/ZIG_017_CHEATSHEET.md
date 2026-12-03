@@ -21,6 +21,6 @@
 ## Agora-specific notes
 
 - All rules above are enforced mechanically by [`scripts/lint_zig017.py`](../scripts/lint_zig017.py) (run by `scripts/gate.sh`).
-- `build.zig` uses `optimize == .small or optimize == .fast` (lowercase `std.lang.Optimize` tags) and sets `unwind_tables = .none` for `.small`.
+- `build.zig` explicitly strips `.small` and `.fast` builds and disables unwind tables only for non-Windows `.small` builds (lowercase `std.lang.Optimize` tags). Otherwise, it leaves those options at Zig defaults.
 - `zig build` / `-Doptimize=` on the CLI still accept `Debug`, `ReleaseFast`, `ReleaseSmall`.
 - The first `zig build` on a cold cache compiles the build runner and can take minutes; subsequent runs are seconds.
