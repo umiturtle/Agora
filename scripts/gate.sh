@@ -19,12 +19,14 @@ bash scripts/gitflow.sh --self-test
 echo "[5/7] zig fmt --check..."
 ./zigw fmt --check src/ build.zig build.zig.zon
 
-echo "[6/7] quick-test (zig build test)..."
+echo "[6/7] direct zig test..."
 ./zigw quick-test
 
 if [[ -d zig-out ]] && command -v spirv-val >/dev/null 2>&1 && find zig-out -name "*.spv" -print -quit | grep -q .; then
   echo "[7/7] spirv-val..."
-  find zig-out -name "*.spv" -exec spirv-val --target-env vulkan1.2 {} \;
+  while IFS= read -r -d "" spv; do
+    spirv-val --target-env vulkan1.2 "$spv"
+  done < <(find zig-out -name "*.spv" -print0)
 else
   echo "[7/7] spirv-val skipped (no .spv artifacts or spirv-val not installed)"
 fi

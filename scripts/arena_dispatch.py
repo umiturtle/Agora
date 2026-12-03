@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_CONTRACT = ROOT / "docs/tasks/W0-01-agora-foundation.md"
+TASKS_DIR = ROOT / "docs/tasks"
 FIELDS = ("Issue", "Status", "Branch", "Scope", "Author", "Reviewer")
 
 
@@ -23,6 +23,14 @@ def read_contract(path: pathlib.Path) -> tuple[str, dict[str, str]]:
         if match:
             fields[match.group(1)] = match.group(2).strip()
     return text, fields
+
+
+def discover_contract() -> pathlib.Path | None:
+    """Return the first sorted active task shard (excludes TEMPLATE.md and archive/)."""
+    if not TASKS_DIR.is_dir():
+        return None
+    shards = sorted(p for p in TASKS_DIR.glob("*.md") if p.is_file() and p.name != "TEMPLATE.md")
+    return shards[0] if shards else None
 
 
 def response_text(payload: dict) -> str:
@@ -38,14 +46,24 @@ def response_text(payload: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--contract", type=pathlib.Path, default=DEFAULT_CONTRACT,
-                        help="task shard defining the work contract")
+    parser.add_argument("--contract", type=pathlib.Path, default=None,
+                        help="task shard defining the work contract (default: first active docs/tasks/*.md)")
     parser.add_argument("--dry-run", action="store_true", help="validate and print the plan without network access")
     parser.add_argument("--base-url", default=os.environ.get("ARENA_BASE_URL", "https://api.arena.ai/v1"))
     parser.add_argument("--model", default=os.environ.get("ARENA_MODEL", "claude-coding-router-preview"))
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
-    contract = args.contract if args.contract.is_absolute() else ROOT / args.contract
+    if args.contract is None:
+        contract = discover_contract()
+        if contract is None:
+            if args.dry_run:
+                print(json.dumps({"mode": "dry-run", "contract": None, "status": "no-active-shards",
+                                  "network_access": False}, indent=2))
+                return 0
+            print("arena_dispatch: no active task shard in docs/tasks; pass --contract", file=sys.stderr)
+            return 2
+    else:
+        contract = args.contract if args.contract.is_absolute() else ROOT / args.contract
     if not contract.is_file():
         print(f"arena_dispatch: contract not found: {contract}", file=sys.stderr)
         return 2

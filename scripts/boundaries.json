@@ -1,0 +1,11 @@
+{
+  "max_lines": 800,
+  "root_imports": ["std", "builtin", "agora_core"],
+  "dag": {
+    "core": ["std", "builtin"]
+  },
+  "forbidden_tokens": [
+    "nle_core", "nle_capi", "sdl3", "waveform", "video_nv12",
+    "zts_", "tauri", "webkit", "webview2", "gtk"
+  ]
+}

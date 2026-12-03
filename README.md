@@ -2,16 +2,16 @@
 
 PureZig 0.17.1 **generic UI common core** & frozen Wave 0 ABI contracts shared by [Zelos](https://github.com/umiturtle/Zelos) (PureZig + SDL3 GPU UI engine) and other downstream Zig UI engines.
 
-Agora is intentionally domain-agnostic: no SDL3, no libc, no application-specific (e.g. media/NLE) types. Consumers map their own pipelines onto `QuadKind.custom_a` / `custom_b`.
+Agora is intentionally domain-agnostic: no SDL3, no libc, and no application-specific types. Consumers map their own pipelines onto `QuadKind.custom_a` / `custom_b`.
 
 ## Modules
 
 | Module | Root | Imports | Purpose |
 | :--- | :--- | :--- | :--- |
-| `agora_core` | `src/core/root.zig` | `std`, `builtin` | GPU ABI (`gpu_abi.zig`), `ZeroAllocGuard` test harness |
+| `agora_core` | `src/core/root.zig` | `std`, `builtin` | Six modules: `gpu_abi`, `test_harness`, `handle_pool`, `queue`, `geometry`, and `owned_bytes` |
 | `agora` | `src/root.zig` | `agora_core` | Public facade: `agora.core`, `agora.version` |
 
-Both are built with `link_libc = false`. See [docs/architecture/00-overview.md](docs/architecture/00-overview.md) and [ADR 0001](docs/decisions/0001-wave0-agora-core.md).
+Both are built with `link_libc = false`. Shared toolchain policy lives in [`scripts/boundaries.json`](scripts/boundaries.json); the scripts read this per-repository DAG/size/token config, and `.github/actions/setup-zig` plus `.github/actions/publish-summary` provide reusable CI setup and reporting. CI runs fast static checks alongside the three-OS build/test matrix. See [docs/architecture/00-overview.md](docs/architecture/00-overview.md) and [ADR 0001](docs/decisions/0001-wave0-agora-core.md) and [ADR 0002](docs/decisions/0002-shared-primitives-extraction.md).
 
 ## Using from another package
 
@@ -24,7 +24,7 @@ exe.root_module.addImport("agora", agora.module("agora"));
 ## Quick start
 
 ```bash
-./zigw quick-test          # bootstrap Zig 0.17.1 if needed, then zig build test
+./zigw quick-test          # bootstrap Zig 0.17.1 if needed, then direct `zig test` (no build runner)
 ./zigw full-test           # Debug + ReleaseFast + ReleaseSmall
 bash scripts/gate.sh       # full quality gate (must print ALL GATES PASSED)
 bash scripts/status.sh     # jj/git status + active task radar

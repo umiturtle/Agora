@@ -30,9 +30,24 @@ Enforced by [`scripts/check_boundaries.py`](../../scripts/check_boundaries.py) a
 
 `AlphaDrawKey.sortValue()` sorts by layer, then submission sequence, then pipeline, so Painter's Algorithm ordering survives pipeline batching.
 
-## Test harness
+## Shared core modules
 
-`ZeroAllocGuard` wraps any allocator; with `deny_alloc = true` it fails `alloc` and growing `resize`/`remap` while still permitting `free` and shrinking, proving steady-state frames are heap-free.
+The six core modules are exported from `src/core/root.zig` and remain std/builtin-only:
+
+| Module | Responsibility |
+| :--- | :--- |
+| `gpu_abi` | Frozen GPU-facing layouts and enums. |
+| `test_harness` | `ZeroAllocGuard` for proving allocation-free steady states. |
+| `handle_pool` | Strongly typed generational handles and reusable slots. |
+| `queue` | Thread-safe bounded/growable ring queue. |
+| `geometry` | Logical/physical coordinate types and color packing. |
+| `owned_bytes` | Explicit byte-slice ownership and generic C callback bridge. |
+
+`ZeroAllocGuard` rejects `alloc` and growing `resize`/`remap` while still permitting `free` and shrinking. The handle pool, queue, ownership helpers, and facade integration include guarded steady-state tests.
+
+## Shared toolchain
+
+`scripts/boundaries.json` configures the maximum source size, module DAG, and forbidden domain tokens for both Python lint/check scripts. The scripts can be reused across Agora, Zelos, and ZigguraTs by changing that repository config. The GitHub composite actions under `.github/actions/` share Zig 0.17.1 setup/build-cache behavior and Check Run summary publishing; `./zigw quick-test` runs direct `zig test` (no build runner); `./zigw full-test` runs `zig build test` across Debug/ReleaseFast/ReleaseSmall. CI runs a fast `ci-static` job alongside Linux, macOS, and Windows build/test jobs.
 
 ## Quality gate
 

@@ -16,6 +16,46 @@ permissions:
   checks: write
 
 jobs:
+  ci-static:
+    name: Static Gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: static
+      - name: Run static checks
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -o pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          : > ci-output.log
+          {
+            set -eu
+            python3 scripts/lint_zig017.py src build.zig
+            python3 scripts/check_boundaries.py src
+            python3 scripts/check-docs.py
+            bash scripts/gitflow.sh --self-test
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              bash scripts/gitflow.sh --check-pr-base "$BASE_REF" "$HEAD_REF"
+            fi
+            ./zigw fmt --check src/ build.zig build.zig.zon
+            python3 scripts/arena_dispatch.py --dry-run
+          } 2>&1 | tee ci-output.log
+      - uses: ./.github/actions/publish-summary
+        if: always()
+        with:
+          title: Static gates output
+          job-name: Static Gates
+          log-files: ci-output.log
+
   linux:
     name: Linux (Ubuntu 24.04)
     runs-on: ubuntu-24.04
@@ -28,6 +68,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: ./.github/actions/setup-zig
       - name: Install SPIR-V validator
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends spirv-tools
       - name: Run Linux gate and build matrix
@@ -36,17 +77,15 @@ jobs:
           set -o pipefail
           chmod +x ./zigw scripts/*.sh scripts/*.py
           : > ci-output.log
-          { bash scripts/gate.sh && python3 scripts/arena_dispatch.py --dry-run && \
-            ./zigw build test --summary all && \
+          { bash scripts/gate.sh && ./zigw build test --summary all && \
             ./zigw build test -Doptimize=ReleaseFast --summary all && \
             ./zigw build test -Doptimize=ReleaseSmall --summary all; } 2>&1 | tee ci-output.log
-      - name: Publish Check Run summary
+      - uses: ./.github/actions/publish-summary
         if: always()
-        uses: actions/github-script@v7
         with:
-          script: |
-            const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
-            await publishCheckRunSummary({ github, context, core, title: 'Linux CI output', jobName: 'Linux (Ubuntu 24.04)', logFiles: ['ci-output.log'] });
+          title: Linux CI output
+          job-name: Linux (Ubuntu 24.04)
+          log-files: ci-output.log
 
   macos:
     name: macOS (arm64)
@@ -54,9 +93,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - uses: ./.github/actions/setup-zig
       - name: Format and test
         shell: bash
         run: |
@@ -67,13 +104,12 @@ jobs:
             ./zigw build test --summary all && \
             ./zigw build test -Doptimize=ReleaseFast --summary all && \
             ./zigw build test -Doptimize=ReleaseSmall --summary all; } 2>&1 | tee ci-output.log
-      - name: Publish Check Run summary
+      - uses: ./.github/actions/publish-summary
         if: always()
-        uses: actions/github-script@v7
         with:
-          script: |
-            const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
-            await publishCheckRunSummary({ github, context, core, title: 'macOS CI output', jobName: 'macOS (arm64)', logFiles: ['ci-output.log'] });
+          title: macOS CI output
+          job-name: macOS (arm64)
+          log-files: ci-output.log
 
   windows:
     name: Windows (x86_64)
@@ -84,9 +120,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
+      - uses: ./.github/actions/setup-zig
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -109,10 +143,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig build test -Doptimize=ReleaseSmall --summary all 2>&1 | Tee-Object -FilePath ci-output.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Publish Check Run summary
+      - uses: ./.github/actions/publish-summary
         if: always()
-        uses: actions/github-script@v7
         with:
-          script: |
-            const { publishCheckRunSummary } = require('./scripts/publish-check-run-summary.js');
-            await publishCheckRunSummary({ github, context, core, title: 'Windows CI output', jobName: 'Windows (x86_64)', logFiles: ['ci-output.log'] });
+          title: Windows CI output
+          job-name: Windows (x86_64)
+          log-files: ci-output.log
