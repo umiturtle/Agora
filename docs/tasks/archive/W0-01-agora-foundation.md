@@ -1,7 +1,7 @@
 # Task W0-01: Agora foundation
 
 - **Issue**: #1
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/wave0-foundation
 - **Scope**: build.zig, build.zig.zon, src/, scripts/, docs/, .github/
 - **Author**: Claude Code (ArenaAPI)
