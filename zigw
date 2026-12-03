@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# zigw — resolves Zig 0.17.1 (PATH > existing container cache > configurable cache > PyPI wheel).
+#   ./zigw quick-test   # direct zig test (Debug)
+#   ./zigw full-test    # zig build test in Debug, ReleaseFast, ReleaseSmall
+#   ./zigw zig-path     # print resolved zig binary
+#   ./zigw <args...>    # passthrough to zig
+
+ZIG_VERSION="${ZIG_VERSION:-0.17.1}"
+LEGACY_FALLBACK_DIR="/tmp/zui-toolchains/zig-${ZIG_VERSION}"
+FALLBACK_DIR="${ZIG_TOOLCHAIN_DIR:-/tmp/umiturtle-zig}/zig-${ZIG_VERSION}"
+
+find_zig() {
+  if command -v zig >/dev/null 2>&1; then
+    local v
+    v="$(zig version 2>/dev/null || true)"
+    if [[ "$v" == "$ZIG_VERSION" ]]; then
+      command -v zig
+      return 0
+    fi
+  fi
+  if [[ -x "${LEGACY_FALLBACK_DIR}/ziglang/zig" ]]; then
+    echo "${LEGACY_FALLBACK_DIR}/ziglang/zig"
+    return 0
+  fi
+  if [[ -x "${FALLBACK_DIR}/ziglang/zig" ]]; then
+    echo "${FALLBACK_DIR}/ziglang/zig"
+    return 0
+  fi
+  return 1
+}
+
+install_zig_fast() {
+  echo "[zigw] Bootstrapping Zig ${ZIG_VERSION} via PyPI wheel..." >&2
+  mkdir -p "$FALLBACK_DIR"
+  python3 - "$ZIG_VERSION" "$FALLBACK_DIR" << 'PY'
+import json, os, platform, sys, tempfile, urllib.request, zipfile
+ver, dst = sys.argv[1], sys.argv[2]
+sys_name, machine = platform.system().lower(), platform.machine().lower()
+if sys_name == "linux" and machine in ("x86_64", "amd64"):
+    tokens = ("manylinux", "x86_64")
+elif sys_name == "linux" and machine in ("aarch64", "arm64"):
+    tokens = ("manylinux", "aarch64")
+elif sys_name == "darwin" and machine in ("arm64", "aarch64"):
+    tokens = ("macosx", "arm64")
+else:
+    raise RuntimeError(f"Unsupported platform: {sys_name}/{machine}")
+data = json.loads(urllib.request.urlopen("https://pypi.org/pypi/ziglang/json", timeout=20).read())
+rel = data["releases"].get(ver)
+if not rel:
+    raise RuntimeError(f"ziglang {ver} not found on PyPI")
+wheels = [f for f in rel if all(t in f["filename"] for t in tokens)]
+if not wheels:
+    raise RuntimeError(f"No ziglang wheel found for {ver} {sys_name}/{machine}")
+with tempfile.NamedTemporaryFile(suffix=".whl", delete=False) as tf:
+    whl = tf.name
+try:
+    urllib.request.urlretrieve(wheels[0]["url"], whl)
+    with zipfile.ZipFile(whl) as zf:
+        zf.extractall(dst)
+finally:
+    if os.path.exists(whl):
+        os.remove(whl)
+os.chmod(os.path.join(dst, "ziglang", "zig"), 0o755)
+PY
+  echo "${FALLBACK_DIR}/ziglang/zig"
+}
+
+ZIG_BIN="$(find_zig || install_zig_fast)"
+
+case "${1:-}" in
+  quick-test)
+    shift
+    "$ZIG_BIN" test src/core/root.zig "$@"
+    exec "$ZIG_BIN" test --dep agora_core -Mroot=src/root.zig -Magora_core=src/core/root.zig "$@"
+    ;;
+  full-test)
+    shift
+    for opt in Debug ReleaseFast ReleaseSmall; do
+      echo "[zigw] zig build test -Doptimize=${opt}" >&2
+      "$ZIG_BIN" build test -Doptimize="${opt}" --summary all "$@"
+    done
+    ;;
+  zig-path)
+    echo "$ZIG_BIN"
+    ;;
+  *)
+    exec "$ZIG_BIN" "$@"
+    ;;
+esac
