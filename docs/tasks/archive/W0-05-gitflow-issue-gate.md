@@ -1,7 +1,7 @@
 # Task W0-05: Enforce Issue-Driven PR gate (--check-pr-issue) and --init in gitflow.sh & CI
 
 - **Issue**: #14
-- **Status**: review
+- **Status**: done
 - **Branch**: feature/gitflow-issue-gate
 - **Scope**: scripts/gitflow.sh, .github/workflows/ci.yml
 - **Author**: AGY Gemini4Hydrogen
