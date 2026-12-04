@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Release Tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Validate tag, version sync, and main ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./zigw scripts/*.sh scripts/*.py
+          bash scripts/gitflow.sh --check-tag "$GITHUB_REF_NAME"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "ERROR: tag $GITHUB_REF_NAME ($(git rev-parse HEAD)) is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+          echo "OK ancestry: $GITHUB_REF_NAME is an ancestor of origin/main"
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: release
+      - name: Install SPIR-V validator
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends spirv-tools
+      - name: Run quality gate and ReleaseFast tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/gate.sh
+          ./zigw build test -Doptimize=ReleaseFast --summary all
+
+  publish:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: ./.github/actions/setup-zig
+        with:
+          cache-key: release
+      - name: Package tarball, compute Zig fetch hash, and publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          mkdir -p dist
+          TARBALL="dist/agora-${VERSION}.tar.gz"
+          git archive --format=tar.gz --prefix="agora-${VERSION}/" -o "$TARBALL" HEAD
+
+          HASH="$(zig fetch "$TARBALL")"
+          if [[ "$HASH" != "agora-${VERSION}-"* ]]; then
+            echo "ERROR: unexpected zig fetch hash '$HASH' (expected prefix 'agora-${VERSION}-')" >&2
+            exit 1
+          fi
+
+          (cd dist && sha256sum "agora-${VERSION}.tar.gz" > SHA256SUMS)
+
+          python3 - "$VERSION" "$TAG" "$REPO" "$HASH" <<'PY'
+          import pathlib, re, sys
+
+          version, tag, repo, pkg_hash = sys.argv[1:5]
+          section_body = ""
+          cl_path = pathlib.Path("CHANGELOG.md")
+          if cl_path.is_file():
+              text = cl_path.read_text(encoding="utf-8")
+              m = re.search(rf"^## \[v?{re.escape(version)}\][^\n]*\n", text, re.MULTILINE)
+              if m:
+                  rest = text[m.end():]
+                  end_m = re.search(r"^(?:##\s|\[[^\]]+\]:\s+\S)", rest, re.MULTILINE)
+                  chunk = rest[:end_m.start()] if end_m else rest
+                  section_body = chunk.strip()
+
+          snippet = (
+              f"### Zig Package (`build.zig.zon`)\n\n"
+              f"```zig\n"
+              f".agora = .{{\n"
+              f'    .url = "https://github.com/{repo}/releases/download/{tag}/agora-{version}.tar.gz",\n'
+              f'    .hash = "{pkg_hash}",\n'
+              f"}},\n"
+              f"```\n"
+          )
+
+          parts = []
+          if section_body:
+              parts.append(f"## Agora {tag}\n\n{section_body}\n")
+          parts.append(snippet)
+          pathlib.Path("notes.md").write_text("\n".join(parts), encoding="utf-8")
+          PY
+
+          gh_args=(
+            release create "$TAG" dist/*
+            --repo "$REPO"
+            --title "Agora $TAG"
+            --notes-file notes.md
+            --generate-notes
+            --verify-tag
+          )
+          CORE_AND_PRE="${VERSION%%+*}"
+          if [[ "$CORE_AND_PRE" == *-* ]]; then
+            gh_args+=(--prerelease)
+          fi
+          gh "${gh_args[@]}"
+
+  back-merge:
+    name: Open Back-Merge PR (main -> develop)
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ensure main -> develop back-merge PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --prune origin main develop
+          if git merge-base --is-ancestor origin/main origin/develop; then
+            echo "Skip: origin/main is already an ancestor of origin/develop."
+            exit 0
+          fi
+          existing="$(gh pr list --repo "$REPO" --base develop --head main --state open --json url --jq '.[0].url // ""' || true)"
+          if [[ -n "$existing" ]]; then
+            echo "Skip: open back-merge PR already exists: $existing"
+            exit 0
+          fi
+          if ! out="$(gh pr create --repo "$REPO" --base develop --head main \
+            --title "chore(release): back-merge main (${TAG}) into develop" \
+            --body "Automated Gitflow back-merge of \`main\` (${TAG}) into \`develop\` after release publish." 2>&1)"; then
+            echo "::warning::Automated back-merge PR creation was blocked; run 'bash scripts/release.sh --back-merge ${TAG#v}' manually: ${out}"
+            exit 0
+          fi
+          echo "Opened back-merge PR: $out"

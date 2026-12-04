@@ -1,0 +1,37 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+        - breaking-change
+        - semver:major
+    - title: Features
+      labels:
+        - feat
+        - feature
+        - enhancement
+        - "type: feature"
+    - title: Bug Fixes
+      labels:
+        - fix
+        - bug
+        - "type: bug"
+    - title: Performance & Core
+      labels:
+        - perf
+        - core
+        - gpu-abi
+    - title: Documentation & Governance
+      labels:
+        - docs
+        - documentation
+        - governance
+        - ci
+        - gitflow
+        - "type: task"
+    - title: Other Changes
+      labels:
+        - "*"

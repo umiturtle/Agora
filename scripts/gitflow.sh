@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
-# Agora gitflow: validate branch names and report the recommended PR base.
+# Agora gitflow: validate branch names, release versions/tags, and PR policies.
 #
 # This script NEVER creates, switches or pushes a branch. The repository owner owns the branch
 # model; agents work on a single `ai/*` or `arena/*` ref per session.
 #
-#   scripts/gitflow.sh                 # classify the current branch (git, or jj bookmark)
-#   scripts/gitflow.sh --check NAME    # validate one name (exit 1 when invalid)
-#   scripts/gitflow.sh --check-pr-base BASE HEAD   # validate a PR base <- head pair (exit 1 when invalid)
-#   scripts/gitflow.sh --check-pr-issue HEAD [BODY] # validate Issue reference in PR body (or $PR_BODY)
-#   scripts/gitflow.sh --self-test     # run the naming, PR base, and issue tables (used by gate.sh / CI)
-#   scripts/gitflow.sh --init          # write gitflow keys to .git/config (non-destructive)
+#   scripts/gitflow.sh                                # classify the current branch (git, or jj bookmark)
+#   scripts/gitflow.sh --check NAME                   # validate one name (exit 1 when invalid)
+#   scripts/gitflow.sh --check-pr-base BASE HEAD      # validate a PR base <- head pair (exit 1 when invalid)
+#   scripts/gitflow.sh --check-pr-issue HEAD [BODY]   # validate Issue reference in PR body (or $PR_BODY)
+#   scripts/gitflow.sh --check-release-version HEAD   # verify release/*/hotfix/* version matches repo files
+#   scripts/gitflow.sh --check-tag TAG                # verify vX.Y.Z tag matches repo files
+#   scripts/gitflow.sh --self-test                    # run naming, PR base, issue, and version checks
+#   scripts/gitflow.sh --init                         # write gitflow keys to .git/config (non-destructive)
 
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'
+TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'
+
 is_slug() { [[ "$1" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; }
-is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; }
+is_version() { [[ "$1" =~ $SEMVER_RE ]]; }
+is_tag() { [[ "$1" =~ $TAG_RE ]]; }
 
 # Prints "<kind>|<pr-base>|<description>". The base is a recommendation, not an action.
 classify() {
@@ -76,7 +84,7 @@ pr_issue_ok() {
             return 0 ;;
     esac
     local lower
-    local re='(^|[^a-z0-9_])(closes|fixes|resolves|refs)[[:space:]]+#[0-9]+'
+    local re='(^|[^a-z0-9_])(closes|fixes|resolves|refs)[[:space:]]+#[1-9][0-9]*'
     lower=$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')
     [[ "$lower" =~ $re ]]
 }
@@ -92,9 +100,131 @@ print_pr_issue() {
     if pr_issue_ok "$head" "$body"; then
         printf 'OK PR issue link (%s)\n' "$head"
     else
-        echo "MISSING PR issue link for $head: body must include 'Closes #<issue>', 'Fixes #<issue>', 'Resolves #<issue>', or 'Refs #<issue>'" >&2
+        echo "MISSING PR issue link for $head: body must include 'Closes #<issue>', 'Fixes #<issue>', 'Resolves #<issue>', or 'Refs #<issue>' (#[1-9][0-9]*)" >&2
         return 1
     fi
+}
+
+read_zon_version() {
+    python3 - "$REPO_ROOT" <<'PY'
+import pathlib, re, sys
+
+zon = pathlib.Path(sys.argv[1]) / "build.zig.zon"
+text = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*', lambda m: m.group(0) if m.group(0).startswith('"') else "", zon.read_text(encoding="utf-8"))
+m = re.search(r'\.version\s*=\s*"([^"]+)"', text)
+if not m:
+    sys.exit("build.zig.zon: missing .version string")
+print(m.group(1))
+PY
+}
+
+verify_version_sync() {
+    local expected=$1
+    python3 - "$REPO_ROOT" "$expected" <<'PY'
+import pathlib, re, sys
+
+def strip_comments(text: str) -> str:
+    return re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*', lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
+
+root = pathlib.Path(sys.argv[1])
+expected = sys.argv[2]
+errors = []
+
+zon_path = root / "build.zig.zon"
+if not zon_path.is_file():
+    errors.append(f"missing {zon_path}")
+else:
+    zon_text = strip_comments(zon_path.read_text(encoding="utf-8"))
+    m_zon = re.search(r'\.version\s*=\s*"([^"]+)"', zon_text)
+    if not m_zon:
+        errors.append("build.zig.zon: missing .version string")
+    elif m_zon.group(1) != expected:
+        errors.append(f"build.zig.zon .version={m_zon.group(1)!r} != expected {expected!r}")
+
+core_and_pre = expected.split("+", 1)[0]
+core_part, _, exp_pre_raw = core_and_pre.partition("-")
+exp_pre = exp_pre_raw if "-" in core_and_pre else None
+m_core = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", core_part)
+if not m_core:
+    errors.append(f"expected version {expected!r} does not have major.minor.patch core")
+else:
+    exp_tuple = tuple(int(x) for x in m_core.groups())
+    root_path = root / "src" / "root.zig"
+    if not root_path.is_file():
+        errors.append(f"missing {root_path}")
+    else:
+        root_text = strip_comments(root_path.read_text(encoding="utf-8"))
+        m_ver = re.search(
+            r"pub\s+const\s+version\s*=\s*std\.SemanticVersion\s*\{([^}]*)\}",
+            root_text,
+            re.DOTALL,
+        )
+        if not m_ver:
+            errors.append("src/root.zig: missing 'pub const version = std.SemanticVersion{ ... }'")
+        else:
+            body = m_ver.group(1)
+            parsed = {}
+            for field in ("major", "minor", "patch"):
+                mf = re.search(rf"\.{field}\s*=\s*(\d+)", body)
+                if mf:
+                    parsed[field] = int(mf.group(1))
+            if len(parsed) != 3:
+                errors.append("src/root.zig: version struct missing .major/.minor/.patch integer fields")
+            else:
+                actual = (parsed["major"], parsed["minor"], parsed["patch"])
+                if actual != exp_tuple:
+                    errors.append(f"src/root.zig version {actual} != expected core {exp_tuple}")
+            m_pre_str = re.search(r'\.pre\s*=\s*"([^"]*)"', body)
+            m_pre_null = re.search(r"\.pre\s*=\s*null\b", body)
+            m_pre_any = re.search(r"\.pre\s*=", body)
+            if exp_pre is not None:
+                if not m_pre_str or m_pre_str.group(1) != exp_pre:
+                    actual_pre = m_pre_str.group(1) if m_pre_str else ("null" if m_pre_null else "missing/invalid")
+                    errors.append(f"src/root.zig .pre={actual_pre!r} != expected {exp_pre!r}")
+            elif m_pre_any and not m_pre_null:
+                actual_pre = m_pre_str.group(1) if m_pre_str else "non-null"
+                errors.append(f"src/root.zig .pre={actual_pre!r} must be absent or null for {expected!r}")
+
+changelog_path = root / "CHANGELOG.md"
+if changelog_path.is_file():
+    cl_text = changelog_path.read_text(encoding="utf-8")
+    if not re.search(rf"^## \[v?{re.escape(expected)}\](?:\s|$)", cl_text, re.MULTILINE):
+        errors.append(f"CHANGELOG.md: missing heading '## [{expected}]' or '## [v{expected}]'")
+
+if errors:
+    for err in errors:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+check_release_version() {
+    local head=$1
+    case "$head" in
+        release/*|hotfix/*)
+            local ver=${head#*/}
+            if ! is_version "$ver"; then
+                echo "INVALID release branch version: $head (expected strict SemVer 2.0.0)" >&2
+                return 1
+            fi
+            verify_version_sync "$ver" || return 1
+            printf 'OK release version check (%s -> %s)\n' "$head" "$ver"
+            ;;
+        *)
+            printf 'OK release version check (exempt: %s)\n' "$head"
+            ;;
+    esac
+}
+
+check_tag() {
+    local tag=$1
+    if ! is_tag "$tag"; then
+        echo "INVALID tag: $tag (expected v<SemVer 2.0.0>)" >&2
+        return 1
+    fi
+    local ver=${tag#v}
+    verify_version_sync "$ver" || return 1
+    printf 'OK tag version check (%s -> %s)\n' "$tag" "$ver"
 }
 
 init_config() {
@@ -120,6 +250,8 @@ self_test() {
     )
     local bad=(
         "feature/Uppercase" "feature/" "release/beta-1.0"
+        "release/0.2.3.4" "release/0.2.3-." "release/01.0.0" "release/0.2.3-01" "release/0.2.3-"
+        "hotfix/0.2.3.4" "hotfix/0.2.3-." "hotfix/01.0.0"
         "hotfix/v1.0" "topic/thing" "main/extra" "ai/" "arena/Bad_Name" "develop2"
     )
     local name
@@ -169,6 +301,8 @@ self_test() {
     local bad_issues=(
         "feature/x|"
         "feature/x|Closes #<issue>"
+        "feature/x|Closes #0"
+        "feature/x|Fixes #01"
         "ai/worker|no issue link here"
         "arena/session|xcloses #1"
     )
@@ -187,7 +321,29 @@ self_test() {
         fi
     done
     PR_BODY=$saved_body
-    echo "OK gitflow names=${#ok[@]} rejected=${#bad[@]} bases=${#ok_pairs[@]} base-rejected=${#bad_pairs[@]} issues=${#ok_issues[@]} issue-rejected=${#bad_issues[@]}"
+
+    local cur exempt_out bad_ver
+    cur=$(read_zon_version)
+    check_release_version "release/$cur" >/dev/null || { echo "FAIL: expected valid release/$cur" >&2; return 1; }
+    check_release_version "hotfix/$cur" >/dev/null || { echo "FAIL: expected valid hotfix/$cur" >&2; return 1; }
+    exempt_out=$(check_release_version "feature/x")
+    [[ "$exempt_out" == *"exempt: feature/x"* ]] || { echo "FAIL: expected feature/x exempt" >&2; return 1; }
+    for bad_ver in 99.99.99 0.2.3.4 0.2.3-. 01.0.0; do
+        if check_release_version "release/$bad_ver" >/dev/null 2>&1; then
+            echo "FAIL: expected release/$bad_ver to fail" >&2
+            return 1
+        fi
+        if check_tag "v$bad_ver" >/dev/null 2>&1; then
+            echo "FAIL: expected tag v$bad_ver to fail" >&2
+            return 1
+        fi
+    done
+    check_tag "v$cur" >/dev/null || { echo "FAIL: expected valid tag v$cur" >&2; return 1; }
+    if check_tag "$cur" >/dev/null 2>&1; then
+        echo "FAIL: expected tag '$cur' without leading v to fail" >&2
+        return 1
+    fi
+    echo "OK gitflow names=${#ok[@]} rejected=${#bad[@]} bases=${#ok_pairs[@]} base-rejected=${#bad_pairs[@]} issues=${#ok_issues[@]} issue-rejected=${#bad_issues[@]} version=$cur"
 }
 
 current_branch() {
@@ -214,6 +370,12 @@ case "${1:-}" in
     --check-pr-issue)
         head=${2:?usage: gitflow.sh --check-pr-issue <head> [pr_body]}
         print_pr_issue "$head" "${3:-}" ;;
+    --check-release-version)
+        head=${2:?usage: gitflow.sh --check-release-version <head>}
+        check_release_version "$head" ;;
+    --check-tag)
+        tag=${2:?usage: gitflow.sh --check-tag <tag>}
+        check_tag "$tag" ;;
     --check)
         name=${2:?usage: gitflow.sh --check <branch-name>}
         if info=$(classify "$name"); then
@@ -235,6 +397,6 @@ case "${1:-}" in
             exit 1
         fi ;;
     *)
-        echo "usage: gitflow.sh [--check NAME] [--check-pr-base BASE HEAD] [--check-pr-issue HEAD [BODY]] [--self-test] [--init]" >&2
+        echo "usage: gitflow.sh [--check NAME] [--check-pr-base BASE HEAD] [--check-pr-issue HEAD [BODY]] [--check-release-version HEAD] [--check-tag TAG] [--self-test] [--init]" >&2
         exit 2 ;;
 esac
