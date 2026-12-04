@@ -5,7 +5,9 @@
 ## Gitflow
 
 - [ ] Branch name passes `bash scripts/gitflow.sh --check <branch>`
-- [ ] Base branch is correct (`feature/*`, `ai/*`, `arena/*` -> `develop`; `release/*`, `hotfix/*` -> `main`)
+- [ ] Base branch is explicit (`main` is default: pass `--base develop` for `feature/*`, `ai/*`, `arena/*`, or `main` back-merges; pass `--base main` for `release/*`, `hotfix/*`)
+- [ ] Issue link (`Closes #<n>` / `Fixes #<n>` / `Resolves #<n>` / `Refs #<n>`) included for non-exempt branches
+- [ ] Version sync passes `bash scripts/gitflow.sh --check-release-version <branch>`
 - [ ] Task shard `docs/tasks/<ID>-<slug>.md` updated (moved to `docs/tasks/archive/` if done)
 
 ## Quality Gate

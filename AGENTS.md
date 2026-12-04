@@ -20,10 +20,11 @@ bash scripts/gate.sh        # mandatory gate before any push / PR (must print AL
 ## 2. Version control: Jujutsu + Gitflow
 
 - Use Jujutsu (`jj`) colocated with Git. One change per logical unit; describe it with `jj describe`.
+- `main` is the default branch on GitHub; PRs for `feature/*`, `ai/*`, and `arena/*` **must explicitly pass `--base develop`** (`gh pr create --base develop ...`).
 - Branch / bookmark names follow Gitflow, validated by `bash scripts/gitflow.sh --check <name>`:
   `main`, `develop`, `feature/<slug>`, `release/<x.y.z>`, `hotfix/<x.y.z>`, `ai/<slug>`, `arena/<slug>`.
-- `feature/*`, `ai/*`, `arena/*` open PRs into `develop`; `release/*` and `hotfix/*` into `main` (then back-merge to `develop`).
-- Agents never push to `main` / `develop` directly and never rewrite other agents' bookmarks.
+- Active GitHub rulesets (PR-only emergency admin bypass): `protect-main` (merge-only from `release/*` / `hotfix/*`), `protect-develop` (merge/squash from `feature/*`, `ai/*`, `arena/*`, `main`), and `protect-release-tags` (`v*` tags).
+- Agents never push to `main` / `develop` directly and never rewrite other agents' bookmarks. See [docs/RELEASE.md](docs/RELEASE.md) for the release, hotfix, and back-merge cycle (`scripts/release.sh`).
 
 ## 3. Cross-Review: Author != Reviewer
 
