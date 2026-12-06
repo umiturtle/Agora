@@ -49,6 +49,33 @@ pub fn build(b: *std.Build) void {
         },
     });
     const bench_exe = b.addExecutable(.{ .name = "agora-bench", .root_module = bench_mod });
+    applyReleaseLinkOpts(bench_exe, target, optimize);
+
+    const lib_step = b.step("lib", "Compile agora static library archive (verifies cross-target and wasm32 builds)");
+    const agora_lib = b.addLibrary(.{ .name = "agora", .linkage = .static, .root_module = agora_mod });
+    lib_step.dependOn(&b.addInstallArtifact(agora_lib, .{}).step);
+
+    const bench_bin_step = b.step("bench-bin", "Install agora-bench without executing it (for cross-target release checks)");
+    const install_bench = b.addInstallArtifact(bench_exe, .{});
+    bench_bin_step.dependOn(&install_bench.step);
+
     const bench_step = b.step("bench", "Run 120Hz zero-alloc steady-state benchmark");
     bench_step.dependOn(&b.addRunArtifact(bench_exe).step);
+}
+
+fn applyReleaseLinkOpts(
+    compile: *std.Build.Step.Compile,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+) void {
+    if (optimize != .small and optimize != .fast) return;
+    const os_tag = target.result.os.tag;
+    compile.link_function_sections = true;
+    compile.link_data_sections = true;
+    compile.link_gc_sections = true;
+    if (os_tag != .freestanding) compile.discard_local_symbols = true;
+    if (os_tag == .macos) compile.dead_strip_dylibs = true;
+    if (optimize == .small and os_tag == .linux and compile.root_module.link_libc == false) {
+        compile.lto = .full;
+    }
 }

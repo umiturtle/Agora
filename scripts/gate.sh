@@ -13,8 +13,10 @@ python3 scripts/check_boundaries.py src
 echo "[3/7] Docs governance (sharded tasks + local links)..."
 python3 scripts/check-docs.py
 
-echo "[4/7] Gitflow naming self-test..."
+echo "[4/7] Gitflow, release, and binary audit self-tests..."
 bash scripts/gitflow.sh --self-test
+bash scripts/release.sh --self-test
+python3 scripts/check-binary-opt.py --self-test
 
 echo "[5/7] zig fmt --check..."
 ./zigw fmt --check src/ build.zig build.zig.zon
