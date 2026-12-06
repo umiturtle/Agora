@@ -37,12 +37,34 @@ jobs:
           cache-key: release
       - name: Install SPIR-V validator
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends spirv-tools
-      - name: Run quality gate and ReleaseFast tests
+      - name: Run quality gate, multi-target verification, and binary audit
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/gate.sh
           ./zigw build test -Doptimize=ReleaseFast --summary all
+          ./zigw build test -Doptimize=ReleaseSmall --summary all
+          ./zigw build lib -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall --summary all
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-linux --prefix /tmp/agora-rel/linux-x86_64
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=aarch64-linux --prefix /tmp/agora-rel/linux-aarch64
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=aarch64-macos --prefix /tmp/agora-rel/macos-arm64
+          ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu --prefix /tmp/agora-rel/windows-x86_64
+          python3 scripts/check-binary-opt.py \
+            --artifact "agora-bench-linux-x86_64:linux:/tmp/agora-rel/linux-x86_64/bin/agora-bench:262144" \
+            --artifact "agora-bench-linux-aarch64:linux:/tmp/agora-rel/linux-aarch64/bin/agora-bench:262144" \
+            --artifact "agora-bench-macos-arm64:macos:/tmp/agora-rel/macos-arm64/bin/agora-bench:262144" \
+            --artifact "agora-bench-windows-x86_64:windows:/tmp/agora-rel/windows-x86_64/bin/agora-bench.exe:524288" \
+            --require-stripped --require-no-libc \
+            --markdown-out binary-audit.md
+          {
+            echo '### Binary Optimization Audit (`agora-bench`, ReleaseSmall)'
+            cat binary-audit.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-audit
+          path: binary-audit.md
+          if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
@@ -61,6 +83,10 @@ jobs:
       - uses: ./.github/actions/setup-zig
         with:
           cache-key: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-audit
+          path: audit
       - name: Package tarball, compute Zig fetch hash, and publish release
         shell: bash
         env:
@@ -80,7 +106,7 @@ jobs:
             exit 1
           fi
 
-          (cd dist && sha256sum "agora-${VERSION}.tar.gz" > SHA256SUMS)
+          (cd dist && sha256sum "agora-${VERSION}.tar.gz" > SHA256SUMS && sha256sum -c SHA256SUMS)
 
           python3 - "$VERSION" "$TAG" "$REPO" "$HASH" <<'PY'
           import pathlib, re, sys
@@ -107,10 +133,19 @@ jobs:
               f"```\n"
           )
 
+          audit_path = pathlib.Path("audit/binary-audit.md")
+          audit_section = ""
+          if audit_path.is_file():
+              audit_text = audit_path.read_text(encoding="utf-8").strip()
+              if audit_text:
+                  audit_section = f"### Binary Optimization Audit (`agora-bench`, `ReleaseSmall`)\n\n{audit_text}\n"
+
           parts = []
           if section_body:
               parts.append(f"## Agora {tag}\n\n{section_body}\n")
           parts.append(snippet)
+          if audit_section:
+              parts.append(audit_section)
           pathlib.Path("notes.md").write_text("\n".join(parts), encoding="utf-8")
           PY
 

@@ -67,6 +67,7 @@ jobs:
               fi
             fi
             ./zigw fmt --check src/ build.zig build.zig.zon
+            python3 scripts/check-binary-opt.py --self-test
             python3 scripts/arena_dispatch.py --dry-run
           } 2>&1 | tee ci-output.log
       - uses: ./.github/actions/publish-summary
@@ -91,7 +92,7 @@ jobs:
       - uses: ./.github/actions/setup-zig
       - name: Install SPIR-V validator
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends spirv-tools
-      - name: Run Linux gate, build matrix, and benchmark
+      - name: Run Linux gate, build matrix, binary audit, and benchmark
         shell: bash
         run: |
           set -o pipefail
@@ -100,6 +101,14 @@ jobs:
           { bash scripts/gate.sh && ./zigw build test --summary all && \
             ./zigw build test -Doptimize=ReleaseFast --summary all && \
             ./zigw build test -Doptimize=ReleaseSmall --summary all && \
+            ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-linux --prefix /tmp/agora-audit/linux-x86_64 && \
+            ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=aarch64-macos --prefix /tmp/agora-audit/macos-arm64 && \
+            ./zigw build bench-bin -Doptimize=ReleaseSmall -Dtarget=x86_64-windows-gnu --prefix /tmp/agora-audit/windows-x86_64 && \
+            python3 scripts/check-binary-opt.py \
+              --artifact "agora-bench-linux-x86_64:linux:/tmp/agora-audit/linux-x86_64/bin/agora-bench:262144" \
+              --artifact "agora-bench-macos-arm64:macos:/tmp/agora-audit/macos-arm64/bin/agora-bench:262144" \
+              --artifact "agora-bench-windows-x86_64:windows:/tmp/agora-audit/windows-x86_64/bin/agora-bench.exe:524288" \
+              --require-stripped --require-no-libc && \
             ./zigw build bench -Doptimize=ReleaseFast; } 2>&1 | tee ci-output.log
       - uses: ./.github/actions/publish-summary
         if: always()

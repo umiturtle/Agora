@@ -47,8 +47,8 @@ bash scripts/release.sh --verify 0.2.2  # check SemVer, v0.2.2 tag sync, and wor
    bash scripts/release.sh --tag 0.2.3
    ```
    Pushing annotated tag `v0.2.3` triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which:
-   - Verifies tag format, version sync, `origin/main` ancestry, `spirv-tools` + `bash scripts/gate.sh`, and `ReleaseFast` tests.
-   - Packages `dist/agora-0.2.3.tar.gz`, computes the `zig fetch` hash and `dist/SHA256SUMS`, publishes the GitHub Release (using `CHANGELOG.md` notes plus the `.agora` `build.zig.zon` snippet, falling back to `.github/release.yml` generated notes if empty).
+   - Verifies tag format, version sync, `origin/main` ancestry, `spirv-tools` + `bash scripts/gate.sh`, `ReleaseFast` & `ReleaseSmall` test matrices, `zig build lib -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall`, and [`scripts/check-binary-opt.py`](../scripts/check-binary-opt.py) audits across Linux/macOS/Windows `agora-bench` binaries.
+   - Packages `dist/agora-0.2.3.tar.gz`, computes the `zig fetch` hash and verifies `dist/SHA256SUMS`, publishes the GitHub Release (including the `CHANGELOG.md` notes, `.agora` `build.zig.zon` snippet, and binary audit table, falling back to `.github/release.yml` generated notes if empty).
    - Opens an automated `main -> develop` back-merge PR when `origin/main` is not yet an ancestor of `origin/develop`.
 6. **Manual back-merge fallback** (if the automated PR step was skipped or blocked):
    ```bash
